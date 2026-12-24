@@ -1,0 +1,12 @@
+{
+  "name": "hostel-management-system",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node start-all.mjs",
+    "start": "node start-all.mjs",
+    "test": "node --test backend/tests/*.test.js"
+  }
+}
+
