@@ -29,6 +29,12 @@ node_modules/
 **/node_modules/
 
 # Test and coverage output
+**/test*.js
+**/*test*.js
+**/*.test.js
+**/*.spec.js
+**/tests/
+**/__tests__/
 coverage/
 **/coverage/
 .nyc_output/

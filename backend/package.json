@@ -6,6 +6,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "test": "node --test tests/*.test.js",
+    "test:smtp": "node testsmtp.js",
     "migrate:sqlite": "node scripts/migrate-sqlite-to-mysql.js"
   },
   "dependencies": {

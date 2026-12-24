@@ -7,14 +7,48 @@ const require = createRequire(import.meta.url);
 const rpc = require('sync-rpc');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+let urlConfig = null;
+if (process.env.DATABASE_URL) {
+  try {
+    const databaseUrl = new URL(process.env.DATABASE_URL);
+    const sslMode = (databaseUrl.searchParams.get('ssl-mode') || '').toUpperCase();
+    urlConfig = {
+      host: databaseUrl.hostname,
+      port: Number(databaseUrl.port || 3306),
+      user: decodeURIComponent(databaseUrl.username),
+      password: decodeURIComponent(databaseUrl.password),
+      database: decodeURIComponent(databaseUrl.pathname.replace(/^\//, '')),
+      ssl: sslMode === 'REQUIRED' || sslMode === 'VERIFY_IDENTITY'
+        ? {
+            rejectUnauthorized:
+              String(process.env.MYSQL_SSL_REJECT_UNAUTHORIZED || 'false').toLowerCase() !== 'false',
+          }
+        : undefined,
+    };
+  } catch (error) {
+    throw new Error(`Invalid DATABASE_URL: ${error.message}`);
+  }
+}
+
+const mysqlSslEnabled =
+  String(process.env.MYSQL_SSL || '').toLowerCase() === 'true' ||
+  Boolean((urlConfig?.host || process.env.MYSQL_HOST) && (urlConfig?.host || process.env.MYSQL_HOST) !== 'localhost');
+
 const connection = rpc(path.join(__dirname, 'mysql-worker.cjs'), {
-  host: process.env.MYSQL_HOST || 'localhost',
-  port: Number(process.env.MYSQL_PORT || 3306),
-  user: process.env.MYSQL_USER || 'root',
-  password: process.env.MYSQL_PASSWORD || '',
-  database: process.env.MYSQL_DATABASE || 'hostel',
+  host: urlConfig?.host || process.env.MYSQL_HOST || 'localhost',
+  port: urlConfig?.port || Number(process.env.MYSQL_PORT || 3306),
+  user: urlConfig?.user || process.env.MYSQL_USER || 'root',
+  password: urlConfig?.password ?? process.env.MYSQL_PASSWORD ?? '',
+  database: urlConfig?.database || process.env.MYSQL_DATABASE || 'hostel',
   charset: 'utf8mb4',
   timezone: 'Z',
+  ssl: urlConfig?.ssl || (mysqlSslEnabled
+    ? {
+        rejectUnauthorized:
+          String(process.env.MYSQL_SSL_REJECT_UNAUTHORIZED || 'false').toLowerCase() !== 'false',
+      }
+    : undefined),
 });
 
 function normalizeParams(params) {
