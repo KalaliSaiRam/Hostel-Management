@@ -157,6 +157,27 @@ export default function AdminPortal({ user, onLogout }) {
     return unsubscribe;
   }, []);
 
+  async function handleApprovePayment(paymentId) {
+    try {
+      const res = await apiFetch(`/admin/payments/${paymentId}/approve`, { method: 'POST' });
+      notify(res.message);
+      loadAll();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  }
+
+  async function handleRejectPayment(paymentId) {
+    if (!window.confirm('Reject this pending UTR submission?')) return;
+    try {
+      const res = await apiFetch(`/admin/payments/${paymentId}/reject`, { method: 'POST' });
+      notify(res.message);
+      loadAll();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  }
+
   async function handleRunReminders() {
     try {
       const res = await apiFetch('/admin/reminders/run', { method: 'POST' });
@@ -744,6 +765,8 @@ export default function AdminPortal({ user, onLogout }) {
                         <th>Method</th>
                         <th>Transaction</th>
                         <th>Paid at</th>
+                        <th>Status</th>
+                        <th>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -756,10 +779,27 @@ export default function AdminPortal({ user, onLogout }) {
                           <td><span className="fee-method">{(p.method || '').replace('_', ' ')}</span></td>
                           <td><span className="fee-transaction">{p.transaction_ref}</span></td>
                           <td><span className="fee-date">{p.paid_at}</span></td>
+                          <td>
+                            <span className={`badge ${p.verified === 1 ? 'badge-success' : 'badge-warning'}`}>
+                              {p.verified === 1 ? 'Verified' : 'Pending'}
+                            </span>
+                          </td>
+                          <td>
+                            {p.verified !== 1 && (
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                <button type="button" className="btn btn-success btn-sm" onClick={() => handleApprovePayment(p.id)}>
+                                  Approve
+                                </button>
+                                <button type="button" className="btn btn-danger btn-sm" onClick={() => handleRejectPayment(p.id)}>
+                                  Reject
+                                </button>
+                              </div>
+                            )}
+                          </td>
                         </tr>
                       ))}
                       {payments.length === 0 && (
-                        <tr><td colSpan={7}><div className="fee-empty"><QrCode size={24} /><strong>No verified payments</strong><span>Verified payment records will appear here.</span></div></td></tr>
+                        <tr><td colSpan={9}><div className="fee-empty"><QrCode size={24} /><strong>No payments</strong><span>Payment submissions and verification records will appear here.</span></div></td></tr>
                       )}
                     </tbody>
                   </table>
@@ -1227,6 +1267,8 @@ function LeavesAndVisitorsTab({ leaves, visitors, students, gateLogs, onLeaveDec
               <label>Scan Gate Pass QR / Student ID</label>
               <input
                 className="input"
+                type="password"
+                minLength={8}
                 required
                 placeholder="Paste HOSTELHUB:GP:... or enter Student ID (e.g. CS2024001)"
                 value={scanInput}
@@ -1544,6 +1586,7 @@ function AnnouncementsTab({ students, notifications, emailData, onRefresh, notif
               <span>Notice title</span>
               <input
                 required
+                maxLength={150}
                 value={form.title}
                 onChange={(e) => setForm({ ...form, title: e.target.value })}
                 placeholder="Write a clear headline..."
@@ -1554,6 +1597,7 @@ function AnnouncementsTab({ students, notifications, emailData, onRefresh, notif
               <textarea
                 rows={7}
                 required
+                maxLength={3000}
                 value={form.message}
                 onChange={(e) => setForm({ ...form, message: e.target.value })}
                 placeholder="Write the announcement details..."
@@ -1847,6 +1891,7 @@ function AddStudentModal({ rooms, onClose, onSuccess, notify }) {
               <input
                 className="input"
                 placeholder="Auto-generated (e.g. STU-2026-0007)"
+                maxLength={30}
                 value={form.student_code}
                 onChange={(e) => setForm({ ...form, student_code: e.target.value })}
               />
@@ -1856,6 +1901,8 @@ function AddStudentModal({ rooms, onClose, onSuccess, notify }) {
             <label>Default Login Password</label>
             <input
               className="input"
+              type="password"
+              minLength={8}
               required
               value={form.password}
               onChange={(e) => setForm({ ...form, password: e.target.value })}
@@ -1868,7 +1915,41 @@ function AddStudentModal({ rooms, onClose, onSuccess, notify }) {
             </div>
             <div className="field">
               <label>Phone</label>
-              <input className="input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+              <input
+                className="input"
+                type="tel"
+                inputMode="numeric"
+                pattern="[0-9]{10}"
+                minLength={10}
+                maxLength={10}
+                placeholder="10-digit mobile number"
+                value={form.phone}
+                onChange={(e) => setForm({ ...form, phone: e.target.value.replace(/\D/g, '').slice(0, 10) })}
+              />
+            </div>
+          </div>
+          <div className="form-grid">
+            <div className="field">
+              <label>Guardian Name (Optional)</label>
+              <input
+                className="input"
+                value={form.guardian_name}
+                onChange={(e) => setForm({ ...form, guardian_name: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Guardian Phone (Optional)</label>
+              <input
+                className="input"
+                type="tel"
+                inputMode="numeric"
+                pattern="[0-9]{10}"
+                minLength={10}
+                maxLength={10}
+                placeholder="10-digit mobile number"
+                value={form.guardian_phone}
+                onChange={(e) => setForm({ ...form, guardian_phone: e.target.value.replace(/\D/g, '').slice(0, 10) })}
+              />
             </div>
           </div>
           <div className="form-grid">

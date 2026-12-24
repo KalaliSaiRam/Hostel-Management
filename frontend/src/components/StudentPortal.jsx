@@ -143,26 +143,31 @@ export default function StudentPortal({ user, onLogout }) {
   async function openQrPayment(invoice) {
     try {
       const qr = await apiFetch(`/student/invoices/${invoice.id}/qr`, { method: 'POST' });
-      setPayModal({ invoice, qr, method: 'upi_qr', processing: false });
+      setPayModal({ invoice, qr, method: 'upi_qr', utr: '', processing: false });
     } catch (err) {
       notify(err.message, 'error');
     }
   }
 
-  async function confirmGatewayPayment() {
+  async function submitPaymentUtr() {
     if (!payModal) return;
+    const utr = String(payModal.utr || '').trim().replace(/[^A-Za-z0-9]/g, '');
+    if (!/^[A-Za-z0-9]{12,22}$/.test(utr)) {
+      notify('Enter a valid 12 to 22 character UTR / transaction reference', 'error');
+      return;
+    }
     setPayModal((prev) => ({ ...prev, processing: true }));
     try {
-      const gw = await apiFetch('/student/payments/simulate-gateway', {
+      const submitted = await apiFetch('/student/payments/submit-utr', {
         method: 'POST',
-        body: JSON.stringify({ invoiceId: payModal.invoice.id }),
-      });
-      const verified = await apiFetch('/student/payments/verify', {
-        method: 'POST',
-        body: JSON.stringify({ ...gw, method: payModal.method }),
+        body: JSON.stringify({
+          invoiceId: payModal.invoice.id,
+          utr,
+          method: payModal.method,
+        }),
       });
       setPayModal(null);
-      notify(`Payment verified! Receipt ${verified.payment.receipt_number} generated.`);
+      notify(submitted.message);
       loadAll();
     } catch (err) {
       setPayModal((prev) => ({ ...prev, processing: false }));
@@ -714,16 +719,32 @@ export default function StudentPortal({ user, onLogout }) {
                 <option value="netbanking">NetBanking</option>
               </select>
             </div>
+            <div className="field">
+              <label>UPI ID</label>
+              <input className="input" readOnly value="sairamgoud12@naviaxis" />
+            </div>
+            <div className="field">
+              <label>UPI UTR / Transaction Reference</label>
+              <input
+                className="input"
+                minLength={12}
+                maxLength={22}
+                required
+                placeholder="Enter 12 to 22 character UTR"
+                value={payModal.utr || ''}
+                onChange={(e) => setPayModal({ ...payModal, utr: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 22) })}
+              />
+            </div>
             <div className="alert alert-warning" style={{ fontSize: 12 }}>
               <ShieldCheck size={14} style={{ verticalAlign: 'middle', marginRight: 5 }} />
-              Pending fee is cleared only after backend HMAC signature verification.
+              Fee will remain pending until the Warden verifies the UTR. Do not submit without making the payment.
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
               <button className="sp-btn sp-btn-sand" onClick={() => setPayModal(null)}>
                 Cancel
               </button>
-              <button className="sp-btn sp-btn-emerald" disabled={payModal.processing} onClick={confirmGatewayPayment}>
-                {payModal.processing ? 'Verifying Signature...' : 'Complete & Verify Payment'}
+              <button className="sp-btn sp-btn-emerald" disabled={payModal.processing} onClick={submitPaymentUtr}>
+                {payModal.processing ? 'Submitting...' : 'Submit UTR for Verification'}
               </button>
             </div>
           </div>
@@ -868,9 +889,23 @@ function StudentComplaintsTab({ complaints, onRefresh, notify }) {
 function StudentLeavesTab({ leaves, gatePass, onRefresh, notify }) {
   const [form, setForm] = useState({ from_date: '', to_date: '', destination: '', reason: '' });
   const [historyOpen, setHistoryOpen] = useState(false);
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
 
   async function submit(e) {
     e.preventDefault();
+    if (form.from_date < today) {
+      notify('Leave start date cannot be in the past', 'error');
+      return;
+    }
+    if (form.to_date < form.from_date) {
+      notify('Leave end date cannot be before the start date', 'error');
+      return;
+    }
     try {
       await apiFetch('/student/leaves', { method: 'POST', body: JSON.stringify(form) });
       setForm({ from_date: '', to_date: '', destination: '', reason: '' });
@@ -922,8 +957,8 @@ function StudentLeavesTab({ leaves, gatePass, onRefresh, notify }) {
           </div>
           <form onSubmit={submit}>
             <div className="sle-form-grid">
-              <label><span>From date</span><input className="input" type="date" required value={form.from_date} onChange={(e) => setForm({ ...form, from_date: e.target.value })} /></label>
-              <label><span>To date</span><input className="input" type="date" required value={form.to_date} onChange={(e) => setForm({ ...form, to_date: e.target.value })} /></label>
+              <label><span>From date</span><input className="input" type="date" required min={today} value={form.from_date} onChange={(e) => setForm({ ...form, from_date: e.target.value, to_date: form.to_date && form.to_date < e.target.value ? e.target.value : form.to_date })} /></label>
+              <label><span>To date</span><input className="input" type="date" required min={form.from_date || today} value={form.to_date} onChange={(e) => setForm({ ...form, to_date: e.target.value })} /></label>
             </div>
             <label><span>Destination</span><input className="input" required placeholder="e.g. Home — Hyderabad" value={form.destination} onChange={(e) => setForm({ ...form, destination: e.target.value })} /></label>
             <label><span>Reason</span><textarea rows={3} required value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="Briefly explain why you need leave..." /></label>

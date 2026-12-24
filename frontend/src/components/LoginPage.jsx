@@ -16,6 +16,10 @@ export default function LoginPage({ onLogin }) {
       setError('Please enter both username and password.');
       return;
     }
+    if (role === 'student' && username.trim().includes('@') && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(username.trim())) {
+      setError('Please enter a valid email address.');
+      return;
+    }
     setLoading(true);
     try {
       const data = await apiFetch('/auth/login', {
@@ -114,6 +118,7 @@ export default function LoginPage({ onLogin }) {
                   className="input"
                   type="password"
                   required
+                  minLength={8}
                   placeholder="Enter your password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}

@@ -29,7 +29,7 @@ export async function generateInvoiceQrPayload(invoice, student) {
     db.prepare('UPDATE fee_invoices SET gateway_order_id = ? WHERE id = ?').run(orderId, invoice.id);
   }
 
-  const upiUri = `upi://pay?pa=hostelhub@icici&pn=${encodeURIComponent('HostelHub Residency')}&am=${invoice.amount}&cu=INR&tr=${orderId}&tn=${encodeURIComponent(`${student.student_code} - ${invoice.title}`)}`;
+  const upiUri = `upi://pay?pa=sairamgoud12@naviaxis&pn=${encodeURIComponent('HostelHub Residency')}&am=${invoice.amount}&cu=INR&tr=${orderId}&tn=${encodeURIComponent(`${student.student_code} - ${invoice.title}`)}`;
   const qrDataUrl = await QRCode.toDataURL(upiUri, {
     width: 260,
     margin: 2,

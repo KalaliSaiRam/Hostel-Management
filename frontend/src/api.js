@@ -1,5 +1,8 @@
 const configuredApiBase = import.meta.env.VITE_API_BASE_URL?.trim();
-const API_BASE = (configuredApiBase || '/api').replace(/\/+$/, '');
+const API_BASE = (
+  configuredApiBase ||
+  'https://hostel-management-v1d9.onrender.com/api'
+).replace(/\/+$/, '');
 
 export function getToken() {
   return localStorage.getItem('hostelhub_token');

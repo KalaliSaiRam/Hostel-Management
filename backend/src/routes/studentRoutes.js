@@ -2,11 +2,9 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import db, { withTransaction } from '../db.js';
 import { requireAuth, requireRole } from '../auth.js';
-import { nowIST } from '../utils/time.js';
+import { nowIST, todayIST } from '../utils/time.js';
 import {
-  createGatewaySignature,
   generateInvoiceQrPayload,
-  settleVerifiedPayment,
 } from '../services/paymentService.js';
 import { sendToAdmins } from '../services/realtimeService.js';
 import { generateStudentGatePassQr } from '../services/gatePassService.js';
@@ -121,49 +119,63 @@ router.post('/invoices/:id/qr', async (req, res) => {
   }
 });
 
-// Simulates gateway callback returning a signed payment token
-router.post('/payments/simulate-gateway', (req, res) => {
-  const student = getStudentForUser(req.user.id);
-  const { invoiceId } = req.body || {};
-  const invoice = db
-    .prepare('SELECT * FROM fee_invoices WHERE id = ? AND student_id = ?')
-    .get(Number(invoiceId), student.id);
-  if (!invoice) return res.status(404).json({ error: 'Invoice not found' });
-  if (invoice.status === 'paid') return res.status(400).json({ error: 'Invoice is already paid' });
-
-  const orderId = invoice.gateway_order_id || `order_${invoice.id}_${crypto.randomBytes(4).toString('hex')}`;
-  if (!invoice.gateway_order_id) {
-    db.prepare('UPDATE fee_invoices SET gateway_order_id = ? WHERE id = ?').run(orderId, invoice.id);
-  }
-  const gatewayPaymentId = `pay_${crypto.randomBytes(6).toString('hex')}`;
-  const gatewaySignature = createGatewaySignature(orderId, gatewayPaymentId);
-
-  res.json({
-    invoiceId: invoice.id,
-    gatewayOrderId: orderId,
-    gatewayPaymentId,
-    gatewaySignature,
-  });
-});
-
-// Backend signature verification & payment settlement
-router.post('/payments/verify', (req, res) => {
+router.post('/payments/submit-utr', (req, res) => {
   try {
     const student = getStudentForUser(req.user.id);
-    const { invoiceId, gatewayOrderId, gatewayPaymentId, gatewaySignature, method = 'upi_qr' } = req.body || {};
+    const { invoiceId, utr, method = 'upi_qr' } = req.body || {};
+    const normalizedUtr = String(utr || '').trim().replace(/[^A-Za-z0-9]/g, '');
+    if (!/^[A-Za-z0-9]{12,22}$/.test(normalizedUtr)) {
+      return res.status(400).json({ error: 'Enter a valid 12 to 22 character UTR / transaction reference' });
+    }
+
     const invoice = db
       .prepare('SELECT * FROM fee_invoices WHERE id = ? AND student_id = ?')
       .get(Number(invoiceId), student.id);
     if (!invoice) return res.status(404).json({ error: 'Invoice not found' });
+    if (invoice.status === 'paid') return res.status(400).json({ error: 'Invoice is already paid' });
 
-    const result = settleVerifiedPayment({
-      invoiceId: invoice.id,
-      gatewayOrderId,
-      gatewayPaymentId,
-      gatewaySignature,
+    const existingUtr = db
+      .prepare('SELECT id FROM payments WHERE transaction_ref = ? OR gateway_payment_id = ?')
+      .get(normalizedUtr, normalizedUtr);
+    if (existingUtr) {
+      return res.status(409).json({ error: 'This UTR / transaction reference was already submitted' });
+    }
+
+    const existingPending = db
+      .prepare('SELECT id FROM payments WHERE invoice_id = ? AND verified = 0')
+      .get(invoice.id);
+    if (existingPending) {
+      return res.status(409).json({ error: 'This invoice already has a payment awaiting verification' });
+    }
+
+    const orderId = invoice.gateway_order_id || `order_${invoice.id}_${crypto.randomBytes(4).toString('hex')}`;
+    if (!invoice.gateway_order_id) {
+      db.prepare('UPDATE fee_invoices SET gateway_order_id = ? WHERE id = ?').run(orderId, invoice.id);
+    }
+
+    const submittedAt = nowIST();
+    const resPayment = db.prepare(`
+      INSERT INTO payments (
+        invoice_id, student_id, amount, method, transaction_ref,
+        gateway_order_id, gateway_payment_id, gateway_signature, receipt_number, verified, paid_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+    `).run(
+      invoice.id,
+      student.id,
+      invoice.amount,
       method,
+      normalizedUtr,
+      orderId,
+      normalizedUtr,
+      null,
+      `PENDING-${normalizedUtr}`,
+      submittedAt
+    );
+
+    res.status(201).json({
+      message: 'Payment reference submitted. It will be verified by the warden before the fee is cleared.',
+      paymentId: Number(resPayment.lastInsertRowid),
     });
-    res.json({ ok: true, ...result });
   } catch (err) {
     res.status(err.status || 400).json({ error: err.message });
   }
@@ -264,6 +276,16 @@ router.post('/leaves', (req, res) => {
   const { from_date, to_date, reason, destination } = req.body || {};
   if (!from_date || !to_date || !reason || !destination) {
     return res.status(400).json({ error: 'from_date, to_date, reason, and destination are required' });
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from_date) || !/^\d{4}-\d{2}-\d{2}$/.test(to_date)) {
+    return res.status(400).json({ error: 'Enter valid leave dates' });
+  }
+  const today = todayIST();
+  if (from_date < today) {
+    return res.status(400).json({ error: 'Leave start date cannot be in the past' });
+  }
+  if (to_date < from_date) {
+    return res.status(400).json({ error: 'Leave end date cannot be before the start date' });
   }
 
   const r = db

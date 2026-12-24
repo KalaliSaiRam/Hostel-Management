@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import db, { withTransaction } from '../db.js';
 import { requireAuth, requireRole } from '../auth.js';
@@ -7,6 +8,7 @@ import { sendToUser, broadcastToStudents } from '../services/realtimeService.js'
 import { sendEmailToUser, sendEmailToAllActiveStudents, getEmailConfigStatus } from '../services/emailService.js';
 import { nowIST } from '../utils/time.js';
 import { processGateScan } from '../services/gatePassService.js';
+import { isValidEmail, isValidPhone, normalizeEmail, normalizePhone, normalizeStudentCode } from '../utils/validation.js';
 
 const router = Router();
 router.use(requireAuth, requireRole('admin'));
@@ -269,18 +271,53 @@ router.post('/students', (req, res) => {
       bed_number,
     } = req.body || {};
 
-    if (!name || !email || !branch || !year) {
+    if (!String(name || '').trim() || !String(email || '').trim() || !String(branch || '').trim() || !year) {
       return res.status(400).json({ error: 'name, email, branch, and year are required' });
     }
 
     const effectivePassword = (password && String(password).trim()) || 'student@123';
+    if (effectivePassword.length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters' });
+    }
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ error: 'Enter a valid email address' });
+    }
+    if (phone && !isValidPhone(phone)) {
+      return res.status(400).json({ error: 'Phone number must contain exactly 10 digits' });
+    }
+    if (guardian_phone && !isValidPhone(guardian_phone)) {
+      return res.status(400).json({ error: 'Guardian phone number must contain exactly 10 digits' });
+    }
+
+    const normalizedEmail = normalizeEmail(email);
+    const normalizedPhone = phone ? normalizePhone(phone) : null;
+    const normalizedGuardianPhone = guardian_phone ? normalizePhone(guardian_phone) : null;
+
+    const duplicateEmail = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(normalizedEmail);
+    if (duplicateEmail) {
+      return res.status(409).json({ error: 'Email address is already registered' });
+    }
+    if (normalizedPhone) {
+      const duplicatePhone = db.prepare('SELECT id FROM users WHERE phone = ?').get(normalizedPhone);
+      if (duplicatePhone) {
+        return res.status(409).json({ error: 'Phone number is already registered' });
+      }
+    }
 
     const created = withTransaction(() => {
-      const uniqueCode = (student_code && String(student_code).trim()) || generateUniqueStudentCode();
+      const uniqueCode = student_code ? normalizeStudentCode(student_code) : generateUniqueStudentCode();
+      const duplicateCode = db
+        .prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)')
+        .get(uniqueCode);
+      if (duplicateCode) {
+        const err = new Error('Student Login ID is already in use');
+        err.status = 409;
+        throw err;
+      }
       const hash = bcrypt.hashSync(effectivePassword, 10);
       const uRes = db
         .prepare("INSERT INTO users (username, email, password_hash, role, name, phone) VALUES (?, ?, ?, 'student', ?, ?)")
-        .run(uniqueCode, email.trim(), hash, name.trim(), phone || null);
+        .run(uniqueCode, normalizedEmail, hash, name.trim(), normalizedPhone);
       const userId = Number(uRes.lastInsertRowid);
 
       const sRes = db
@@ -295,7 +332,7 @@ router.post('/students', (req, res) => {
           Number(year),
           gender === 'female' ? 'female' : 'male',
           guardian_name || null,
-          guardian_phone || null,
+          normalizedGuardianPhone,
           address || null
         );
       const studentId = Number(sRes.lastInsertRowid);
@@ -321,6 +358,9 @@ router.post('/students', (req, res) => {
 router.post('/students/:id/reset-password', (req, res) => {
   const studentId = Number(req.params.id);
   const { password = 'student@123' } = req.body || {};
+  if (String(password).trim().length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters' });
+  }
   const student = db.prepare('SELECT user_id, student_code FROM students WHERE id = ?').get(studentId);
   if (!student) return res.status(404).json({ error: 'Student not found' });
 
@@ -340,17 +380,48 @@ router.put('/students/:id', (req, res) => {
     const { name, email, phone, branch, year, guardian_name, guardian_phone, address } = req.body || {};
     const student = db.prepare('SELECT * FROM students WHERE id = ?').get(studentId);
     if (!student) return res.status(404).json({ error: 'Student not found' });
+    if (!String(name || '').trim() || !String(email || '').trim() || !branch || !year) {
+      return res.status(400).json({ error: 'Name, email, branch, and year are required' });
+    }
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ error: 'Enter a valid email address' });
+    }
+    if (phone && !isValidPhone(phone)) {
+      return res.status(400).json({ error: 'Phone number must contain exactly 10 digits' });
+    }
+    if (guardian_phone && !isValidPhone(guardian_phone)) {
+      return res.status(400).json({ error: 'Guardian phone number must contain exactly 10 digits' });
+    }
+
+    const normalizedEmail = normalizeEmail(email);
+    const normalizedPhone = phone ? normalizePhone(phone) : null;
+    const normalizedGuardianPhone = guardian_phone ? normalizePhone(guardian_phone) : null;
+
+    const duplicateEmail = db
+      .prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id != ?')
+      .get(normalizedEmail, student.user_id);
+    if (duplicateEmail) {
+      return res.status(409).json({ error: 'Email address is already registered' });
+    }
+    if (normalizedPhone) {
+      const duplicatePhone = db
+        .prepare('SELECT id FROM users WHERE phone = ? AND id != ?')
+        .get(normalizedPhone, student.user_id);
+      if (duplicatePhone) {
+        return res.status(409).json({ error: 'Phone number is already registered' });
+      }
+    }
 
     withTransaction(() => {
       db.prepare('UPDATE users SET name = ?, email = ?, phone = ? WHERE id = ?').run(
-        name,
-        email,
-        phone || null,
+        name.trim(),
+        normalizedEmail,
+        normalizedPhone,
         student.user_id
       );
       db.prepare(
         `UPDATE students SET branch = ?, year = ?, guardian_name = ?, guardian_phone = ?, address = ? WHERE id = ?`
-      ).run(branch, Number(year), guardian_name || null, guardian_phone || null, address || null, studentId);
+      ).run(branch, Number(year), guardian_name?.trim() || null, normalizedGuardianPhone, address?.trim() || null, studentId);
     });
 
     res.json({ message: 'Student updated' });
@@ -724,6 +795,54 @@ router.get('/payments', (req, res) => {
   res.json({ payments });
 });
 
+router.post('/payments/:id/approve', (req, res) => {
+  try {
+    const paymentId = Number(req.params.id);
+    const payment = db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
+    if (!payment) return res.status(404).json({ error: 'Payment submission not found' });
+    if (payment.verified === 1) return res.status(400).json({ error: 'Payment is already verified' });
+
+    withTransaction(() => {
+      const invoice = db.prepare('SELECT * FROM fee_invoices WHERE id = ?').get(payment.invoice_id);
+      if (!invoice) throw new Error('Invoice not found');
+      if (invoice.status === 'paid') throw new Error('Invoice is already marked paid');
+
+      const receiptNumber = `RCPT-${new Date().getFullYear()}-${String(invoice.id).padStart(4, '0')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      db.prepare(`
+        UPDATE payments
+        SET verified = 1, receipt_number = ?, gateway_signature = 'MANUAL_ADMIN_VERIFIED'
+        WHERE id = ?
+      `).run(receiptNumber, paymentId);
+      db.prepare("UPDATE fee_invoices SET status = 'paid', paid_at = ? WHERE id = ?")
+        .run(nowIST(), invoice.id);
+
+      const student = db.prepare('SELECT user_id FROM students WHERE id = ?').get(payment.student_id);
+      if (student) {
+        db.prepare(`
+          INSERT INTO notifications (user_id, title, message, type)
+          VALUES (?, ?, ?, 'payment')
+        `).run(
+          student.user_id,
+          'Payment Verified',
+          `Your payment of ₹${invoice.amount.toLocaleString('en-IN')} was verified. Receipt: ${receiptNumber}`,
+        );
+      }
+    });
+
+    res.json({ message: 'Payment verified and invoice marked paid' });
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+router.post('/payments/:id/reject', (req, res) => {
+  const paymentId = Number(req.params.id);
+  const payment = db.prepare('SELECT * FROM payments WHERE id = ? AND verified = 0').get(paymentId);
+  if (!payment) return res.status(404).json({ error: 'Pending payment submission not found' });
+  db.prepare('DELETE FROM payments WHERE id = ?').run(paymentId);
+  res.json({ message: 'Payment submission rejected' });
+});
+
 router.get('/reports/fees.csv', (req, res) => {
   const rows = db
     .prepare(
@@ -810,8 +929,20 @@ router.get('/notifications', (req, res) => {
 
 router.post('/notifications', async (req, res) => {
   const { user_id = null, title, message, type = 'announcement' } = req.body || {};
-  if (!title || !message) {
+  if (!String(title || '').trim() || !String(message || '').trim()) {
     return res.status(400).json({ error: 'title and message are required' });
+  }
+  if (String(title).trim().length > 150) {
+    return res.status(400).json({ error: 'Notice title must be 150 characters or fewer' });
+  }
+  if (String(message).trim().length > 3000) {
+    return res.status(400).json({ error: 'Notice message must be 3000 characters or fewer' });
+  }
+  if (user_id) {
+    const recipient = db.prepare('SELECT id FROM users WHERE id = ? AND role = ?').get(Number(user_id), 'student');
+    if (!recipient) {
+      return res.status(400).json({ error: 'Selected student does not exist' });
+    }
   }
   const r = db
     .prepare('INSERT INTO notifications (user_id, title, message, type) VALUES (?, ?, ?, ?)')
@@ -906,11 +1037,14 @@ router.post('/visitors', (req, res) => {
   if (!student_id || !visitor_name || !visitor_phone || !relation || !purpose) {
     return res.status(400).json({ error: 'All visitor fields are required' });
   }
+  if (!isValidPhone(visitor_phone)) {
+    return res.status(400).json({ error: 'Visitor phone number must contain exactly 10 digits' });
+  }
   const r = db
     .prepare(
       'INSERT INTO visitors (student_id, visitor_name, visitor_phone, relation, purpose, recorded_by) VALUES (?, ?, ?, ?, ?, ?)'
     )
-    .run(Number(student_id), visitor_name.trim(), visitor_phone.trim(), relation.trim(), purpose.trim(), req.user.id);
+    .run(Number(student_id), visitor_name.trim(), normalizePhone(visitor_phone), relation.trim(), purpose.trim(), req.user.id);
   res.status(201).json({ id: Number(r.lastInsertRowid) });
 });
 

@@ -340,6 +340,21 @@ export function initSchema() {
     ALTER TABLE leave_requests MODIFY reviewed_at TEXT NULL;
     ALTER TABLE email_logs MODIFY sent_at TEXT NOT NULL;
   `);
+
+  const phoneIndexExists = db
+    .prepare("SHOW INDEX FROM users WHERE Key_name = 'uq_users_phone'")
+    .all()
+    .length > 0;
+  if (!phoneIndexExists) {
+    const duplicatePhone = db
+      .prepare(
+        "SELECT phone FROM users WHERE phone IS NOT NULL AND phone <> '' GROUP BY phone HAVING COUNT(*) > 1 LIMIT 1"
+      )
+      .get();
+    if (!duplicatePhone) {
+      db.exec('ALTER TABLE users ADD UNIQUE INDEX uq_users_phone (phone)');
+    }
+  }
 }
 
 export default db;
